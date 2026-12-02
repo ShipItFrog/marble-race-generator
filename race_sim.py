@@ -1,6 +1,7 @@
-"""Seeded marble race physics -> race_<seed>.json + race_<seed>.wav.
+"""Seeded marble race physics -> race_<seed>.json + race_<seed>.wav
+(race_<seed>_classic.* with --classic, race_<seed>_countries.* with --countries).
 
-Usage: python race_sim.py [seed] [out_dir] [--classic]
+Usage: python race_sim.py [seed] [out_dir] [--classic] [--countries]
 By default every seed builds its own track: a mixer under the start gate,
 sections drawn from a library (shuffled, randomized, mirrored) until the
 course is long enough, then the finish funnel. The race is simulated and the
@@ -8,6 +9,10 @@ first layout that passes the health check (video length, finishers, no stuck
 or escaped marbles) is kept, so a seed always gives the same race.
 --classic rebuilds race.py's original track and reproduces race.py exactly;
 checks/sim_matches_race.py proves that.
+--countries makes each marble a country: the seed also picks 6 countries from COUNTRY_POOL
+(from a random stream of its own, so the race itself is the same as without --countries), and the
+JSON gives each marble a country name and a flag code (flags/<code>.png). The files get their own
+names, so the plain race with the same number is left alone.
 Frames after race_over_frame keep the final positions: the physics stops when the race ends.
 """
 import json
@@ -21,10 +26,16 @@ import numpy as np
 import pymunk
 
 ARGS = [a for a in sys.argv[1:] if not a.startswith("--")]
-CLASSIC = "--classic" in sys.argv[1:]
+OPTIONS = [a for a in sys.argv[1:] if a.startswith("--")]
+if any(a not in ("--classic", "--countries") for a in OPTIONS):
+    sys.exit(f"unknown option in {OPTIONS}: the options are --classic and --countries")
+CLASSIC = "--classic" in OPTIONS
+COUNTRIES = "--countries" in OPTIONS
+if CLASSIC and COUNTRIES:
+    sys.exit("--classic and --countries can't be used together: country races use the generated tracks")
 SEED = int(ARGS[0]) if ARGS else 7
 OUT_DIR = ARGS[1] if len(ARGS) > 1 else os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
-NAME = f"race_{SEED}_classic" if CLASSIC else f"race_{SEED}"
+NAME = f"race_{SEED}_classic" if CLASSIC else f"race_{SEED}_countries" if COUNTRIES else f"race_{SEED}"
 
 W, H, FPS = 720, 1280, 30
 SUB = 8
@@ -46,6 +57,25 @@ MARBLES = [
     ("PURPLE", (165, 94, 234)),
     ("ORANGE", (255, 159, 67)),
 ]
+
+# --countries: (flag code, name on screen); the flag images are flags/<code>.png, sources in flags/SOURCES.md
+COUNTRY_POOL = [
+    ("TW", "TAIWAN"), ("ID", "INDONESIA"), ("PH", "PHILIPPINES"), ("VN", "VIETNAM"), ("MY", "MALAYSIA"),
+    ("TH", "THAILAND"), ("SG", "SINGAPORE"), ("JP", "JAPAN"), ("KR", "SOUTH KOREA"), ("CN", "CHINA"),
+    ("IN", "INDIA"), ("US", "USA"), ("CA", "CANADA"), ("MX", "MEXICO"), ("BR", "BRAZIL"),
+    ("GB", "UK"), ("FR", "FRANCE"), ("DE", "GERMANY"), ("IT", "ITALY"), ("AU", "AUSTRALIA"),
+]
+NEVER_TOGETHER = {"TW", "CN"}   # never in the same race
+
+
+def pick_countries(seed):
+    """The seed's 6 countries, in marble order. A random stream of their own, so adding or dropping
+    --countries leaves the track and the race exactly as they were."""
+    rng = random.Random(f"countries:{seed}")
+    while True:
+        pick = rng.sample(COUNTRY_POOL, len(MARBLES))
+        if not NEVER_TOGETHER <= {code for code, _ in pick}:
+            return pick
 
 
 # ---------------------------------------------------------------- track
@@ -624,7 +654,9 @@ data = {
     "finish_y": track.finish_y,
     "course_h": track.course_h,
     "marble_radius": R,
-    "marbles": [{"name": name, "color": list(col)} for (name, col) in MARBLES],
+    "marbles": ([{"name": name, "color": list(col), "flag": code}
+                 for (_, col), (code, name) in zip(MARBLES, pick_countries(SEED))] if COUNTRIES
+                else [{"name": name, "color": list(col)} for (name, col) in MARBLES]),
     "track": {
         "segments": [[a[0], a[1], b[0], b[1], w] for (a, b, w) in segments],
         "pegs": [list(p) for p in track.pegs],
@@ -645,6 +677,7 @@ dispose(space)
 
 fo = res["final_order"]
 wt = f"{res['winner_t'] - GO_T:.1f}s" if res["winner_t"] else "none"
-print(f"seed={SEED} duration={duration:.1f}s winner={MARBLES[fo[0]][0]} "
-      f"order={[MARBLES[i][0] for i in fo]} finished={len(res['finished'])} "
+names = [m["name"] for m in data["marbles"]]
+print(f"seed={SEED} duration={duration:.1f}s winner={names[fo[0]]} "
+      f"order={[names[i] for i in fo]} finished={len(res['finished'])} "
       f"winner_after_go={wt} track={'+'.join(track.layout)} attempt={attempt}")

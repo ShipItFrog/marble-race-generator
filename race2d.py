@@ -20,6 +20,8 @@ import pygame.gfxdraw
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 ARGS = [a for a in sys.argv[1:] if not a.startswith("--")]
+if any(a.startswith("--") and a != "--classic" for a in sys.argv[1:]):   # e.g. --countries is 3D only
+    sys.exit(f"unknown option in {sys.argv[1:]}: the only option is --classic (country races are 3D only, see make3d.py)")
 CLASSIC = "--classic" in sys.argv[1:]
 SEED = int(ARGS[0]) if ARGS else 7
 NAME = f"race_{SEED}_classic" if CLASSIC else f"race_{SEED}"

@@ -1,6 +1,6 @@
 """Overlay the HUD on the rendered 3D frames and mux the race audio -> final MP4.
 
-Usage: python compose.py SEED [frames_dir] [out.mp4] [--teaser]
+Usage: python compose.py SEED [frames_dir] [out.mp4] [--teaser] [--countries]
 Reads data/race_<seed>.json and data/race_<seed>.wav (from race_sim.py) and PNG frames that
 build_and_render.py rendered from exactly that JSON at full size: by default the newest such
 folder under frames/<seed>/, recognised by its manifest.json. The camera used to place trails
@@ -12,6 +12,11 @@ written under a temporary name and takes its final name only once ffmpeg has fin
 "WHO WINS?" instead of the start line, then cuts to the start line and the countdown as before.
 Picture only: the sound, the race, the ending and the length are unchanged. Without the flag
 the video opens on the start line.
+--countries: the country race made with race_sim.py --countries, read from
+data/race_<seed>_countries.json and .wav and written to renders/final_<seed>_countries.mp4.
+The marbles keep their colours, a small flag rides above each one, the start line shows flags and
+country names, the standings, winner screen and results show flags and country names, and the
+on-screen lines say "country" instead of "color". Flags come from flags/<code>.png.
 """
 import glob
 import hashlib
@@ -30,17 +35,35 @@ import pygame.gfxdraw
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 ARGS = [a for a in sys.argv[1:] if not a.startswith("--")]
-TEASER = "--teaser" in sys.argv[1:]
-if any(a.startswith("--") and a != "--teaser" for a in sys.argv[1:]):
-    sys.exit(f"unknown option in {sys.argv[1:]}: the only option is --teaser")
+OPTIONS = [a for a in sys.argv[1:] if a.startswith("--")]
+if any(a not in ("--teaser", "--countries") for a in OPTIONS):
+    sys.exit(f"unknown option in {OPTIONS}: the options are --teaser and --countries")
+TEASER = "--teaser" in OPTIONS
+COUNTRIES = "--countries" in OPTIONS
 SEED = int(ARGS[0])
-OUT = ARGS[2] if len(ARGS) > 2 else os.path.join(ROOT, "renders", f"final_{SEED}.mp4")
+NAME = f"race_{SEED}_countries" if COUNTRIES else f"race_{SEED}"
+OUT = ARGS[2] if len(ARGS) > 2 else os.path.join(
+    ROOT, "renders", f"final_{SEED}_countries.mp4" if COUNTRIES else f"final_{SEED}.mp4")
 DATA = os.path.join(ROOT, "data")
 
-with open(os.path.join(DATA, f"race_{SEED}.json"), "rb") as f:
+if not os.path.exists(os.path.join(DATA, NAME + ".json")):
+    sys.exit(f"no data/{NAME}.json: run make3d.py {SEED}{' --countries' if COUNTRIES else ''}")
+with open(os.path.join(DATA, NAME + ".json"), "rb") as f:
     RACE_BYTES = f.read()
 RACE = json.loads(RACE_BYTES)
 RACE_SHA = hashlib.sha256(RACE_BYTES).hexdigest()
+HAS_FLAGS = ["flag" in mm for mm in RACE["marbles"]]
+if not (all(HAS_FLAGS) if COUNTRIES else not any(HAS_FLAGS)):   # a file from another mode or an older version
+    sys.exit(f"data/{NAME}.json {'lacks the flags of a country race' if COUNTRIES else 'is a country race'}: "
+             f"run make3d.py {SEED}{' --countries' if COUNTRIES else ''}")
+if COUNTRIES:
+    missing = sorted({mm["flag"] for mm in RACE["marbles"]
+                      if not os.path.exists(os.path.join(ROOT, "flags", mm["flag"] + ".png"))})
+    if missing:
+        sys.exit("flag images missing: " + ", ".join(f"flags/{c}.png" for c in missing))
+    TITLE_HUD, TITLE_BIG, END_CARD = "Pick a country.  DON'T switch.", "Pick a country", "Comment your country"
+else:
+    TITLE_HUD, TITLE_BIG, END_CARD = "Pick a color.  DON'T switch.", "Pick a color", "Comment your color"
 
 
 def frames_for_this_race():
@@ -59,14 +82,15 @@ if len(ARGS) > 1:
 else:
     candidates = frames_for_this_race()
     if not candidates:
-        sys.exit(f"no full-size render of the current data/race_{SEED}.json under frames/{SEED}; run make3d.py")
+        sys.exit(f"no full-size render of the current data/{NAME}.json under frames/{SEED}; "
+                 f"run make3d.py {SEED}{' --countries' if COUNTRIES else ''}")
     FRAMES_DIR = candidates[0]
 if not os.path.exists(os.path.join(FRAMES_DIR, "manifest.json")):
     sys.exit(f"{FRAMES_DIR} has no manifest.json (rendered before manifests existed); render it again with make3d.py")
 with open(os.path.join(FRAMES_DIR, "manifest.json"), encoding="utf-8") as f:
     MANIFEST = json.load(f)
 if MANIFEST["json_sha256"] != RACE_SHA or MANIFEST["scale"] != 100:
-    sys.exit(f"{FRAMES_DIR} was not rendered at full size from the current data/race_{SEED}.json")
+    sys.exit(f"{FRAMES_DIR} was not rendered at full size from the current data/{NAME}.json")
 if RACE["winner_t"] is None:
     sys.exit("no marble finished this race; there is nobody to crown")
 
@@ -192,10 +216,34 @@ def make_light(col, radius, strength, hole=0.0):
     return surf
 
 
+_flag_cache = {}
+
+
+def flag_image(code, height):
+    """flags/<code>.png scaled to a height in px, inside a thin dark frame so white edges stay visible."""
+    key = (code, height)
+    if key not in _flag_cache:
+        raw = pygame.image.load(os.path.join(ROOT, "flags", f"{code}.png"))
+        rgba = pygame.Surface(raw.get_size(), pygame.SRCALPHA)   # smoothscale needs 32-bit, a PNG may load as 8-bit
+        rgba.blit(raw, (0, 0))
+        w = max(1, round(raw.get_width() * height / raw.get_height()))
+        img = pygame.transform.smoothscale(rgba, (w, height))
+        framed = pygame.Surface((w + 2, height + 2), pygame.SRCALPHA)
+        framed.fill((10, 12, 20, 220))
+        framed.blit(img, (1, 1))
+        _flag_cache[key] = framed
+    return _flag_cache[key]
+
+
+def fit(img, max_w):
+    """Shrink a rendered line so it is at most max_w wide (long country names)."""
+    return img if img.get_width() <= max_w else pygame.transform.smoothscale_by(img, max_w / img.get_width())
+
+
 MARBLES = []
 for mm in RACE["marbles"]:
     col = tuple(mm["color"])
-    m = {"name": mm["name"], "col": col}
+    m = {"name": mm["name"], "col": col, "flag": mm.get("flag")}
     m["sprite"] = make_marble_sprite(col, k(R))
     m["dot"] = make_marble_sprite(col, k(8))
     m["glow"] = make_light(col, MARBLE_PX * 3.0, 0.45, hole=MARBLE_PX * 1.05)
@@ -212,6 +260,16 @@ vpx[...] = np.repeat(shade.T[..., None], 3, axis=2)
 del vpx
 
 PANEL = pygame.Surface((k(216), k(6 * 38 + 20)), pygame.SRCALPHA)
+if COUNTRIES:   # rank, dot, flag, name, checker: as wide as the longest name needs
+    NAME_X = k(128)
+    PANEL = pygame.Surface((NAME_X - k(16) + max(text(m["name"], 22, (255, 255, 255)).get_width() for m in MARBLES)
+                            + k(36), k(6 * 38 + 20)), pygame.SRCALPHA)
+    PANEL_RIGHT = k(16) + PANEL.get_width()
+    # a name much longer than the pool's longest (SOUTH KOREA) would squeeze the winner line between
+    # the panel and the progress line, or push a results row with DNF off screen: stop before rendering
+    longest_row = k(304) + max(font(k(40)).size(m["name"])[0] for m in MARBLES) + k(14) + font(k(28)).size("DNF")[0]
+    if k(695) - (PANEL_RIGHT + k(12)) < k(200) or longest_row > W - k(10):
+        sys.exit("a country name is too long for this layout; shorten it in COUNTRY_POOL in race_sim.py")
 pygame.draw.rect(PANEL, (0, 0, 0, 150), PANEL.get_rect(), border_radius=k(16))
 
 DIM = pygame.Surface((W, H), pygame.SRCALPHA)
@@ -245,10 +303,19 @@ def draw_lights(f):
         screen.blit(g, g.get_rect(center=(u, v)), special_flags=pygame.BLEND_ADD)
 
 
+def draw_flags(f):
+    """Country races: a small flag riding just above every marble."""
+    cam = FRAMES[f]["cam"]
+    for i, m in enumerate(MARBLES):
+        u, v = project(FRAMES[f]["marbles"][i][0], FRAMES[f]["marbles"][i][1], cam)
+        fl = flag_image(m["flag"], k(14))
+        screen.blit(fl, fl.get_rect(center=(u, v - MARBLE_PX - k(12))))
+
+
 def draw_hud(f, t):
     fr = FRAMES[f]
     order, n_fin = fr["order"], fr["finished"]
-    blit_center(screen, text("Pick a color.  DON'T switch.", 30, (255, 255, 255)), W // 2, k(52))
+    blit_center(screen, text(TITLE_HUD, 30, (255, 255, 255)), W // 2, k(52))
     screen.blit(PANEL, (k(16), k(86)))
     for rank, i in enumerate(order):
         m = MARBLES[i]
@@ -259,6 +326,13 @@ def draw_hud(f, t):
         d = m["dot"]
         screen.blit(d, d.get_rect(center=(k(76), y)))
         nm = text(m["name"], 22, m["col"] if is_fin else (225, 230, 245))
+        if COUNTRIES:
+            fl = flag_image(m["flag"], k(16))
+            screen.blit(fl, fl.get_rect(center=(k(108), y)))
+            screen.blit(nm, (NAME_X, y - nm.get_height() // 2))
+            if is_fin:
+                checker_small(screen, PANEL_RIGHT - k(18), y)
+            continue
         screen.blit(nm, (k(96), y - nm.get_height() // 2))
         if is_fin:
             checker_small(screen, k(206), y)
@@ -271,6 +345,11 @@ def draw_hud(f, t):
         m = MARBLES[order[0]]
         age = t - RACE["winner_t"]
         scale = 1.0 + 0.35 * math.exp(-age * 7) * math.cos(age * 18)
+        if COUNTRIES:   # bounce first, then keep even the biggest bounce between the panel and the progress line
+            left, right = PANEL_RIGHT + k(12), k(695)
+            img = fit(pygame.transform.smoothscale_by(text(f"{m['name']} WINS!", 50, m["col"]), scale), right - left)
+            blit_center(screen, img, (left + right) // 2, k(150))
+            return
         img = pygame.transform.smoothscale_by(text(f"{m['name']} WINS!", 50, m["col"]), scale)
         blit_center(screen, img, k(470), k(150))
 
@@ -280,11 +359,21 @@ def draw_intro(f, t, show_title=True):
         band = pygame.Surface((W, k(250)), pygame.SRCALPHA)
         band.fill((5, 7, 14, 170))
         screen.blit(band, (0, k(420)))
-        blit_center(screen, text("Pick a color", 80, (255, 255, 255)), W // 2, k(490))
+        blit_center(screen, text(TITLE_BIG, 80, (255, 255, 255)), W // 2, k(490))
         blit_center(screen, text("and DON'T switch", 56, (255, 211, 42)), W // 2, k(580))
-        for i, m in enumerate(MARBLES):
-            u, v = project(FRAMES[f]["marbles"][i][0], FRAMES[f]["marbles"][i][1], FRAMES[f]["cam"])
-            blit_center(screen, text(m["name"], 18, m["col"]), u, v - k(34), shadow=True)
+        if COUNTRIES:   # flag over each marble, names above in two rows so neighbours' long names never touch
+            by_x = sorted(range(len(MARBLES)), key=lambda i: FRAMES[f]["marbles"][i][0])
+            for slot, i in enumerate(by_x):
+                m = MARBLES[i]
+                u, v = project(FRAMES[f]["marbles"][i][0], FRAMES[f]["marbles"][i][1], FRAMES[f]["cam"])
+                fl = flag_image(m["flag"], k(20))
+                fy = v - MARBLE_PX - k(18)
+                screen.blit(fl, fl.get_rect(center=(u, fy)))
+                blit_center(screen, text(m["name"], 18, m["col"]), u, fy - k(26) - (k(24) if slot % 2 else 0), shadow=True)
+        else:
+            for i, m in enumerate(MARBLES):
+                u, v = project(FRAMES[f]["marbles"][i][0], FRAMES[f]["marbles"][i][1], FRAMES[f]["cam"])
+                blit_center(screen, text(m["name"], 18, m["col"]), u, v - k(34), shadow=True)
     for (t0, label) in [(1.0, "3"), (1.6, "2"), (2.2, "1"), (2.8, "GO!")]:
         if t0 <= t < t0 + 0.6:
             age = t - t0
@@ -332,7 +421,12 @@ def draw_results(age):
     screen.blit(DIM, (0, 0))
     win = MARBLES[final_order[0]]
     scale = 1.0 + 0.25 * math.exp(-age * 6) * math.cos(age * 16)
-    img = pygame.transform.smoothscale_by(text(f"{win['name']} WINS!", 80, win["col"]), scale)
+    if COUNTRIES:
+        fl = flag_image(win["flag"], k(84))
+        screen.blit(fl, fl.get_rect(center=(W // 2, k(215))))
+        img = fit(pygame.transform.smoothscale_by(text(f"{win['name']} WINS!", 80, win["col"]), scale), W - k(60))
+    else:
+        img = pygame.transform.smoothscale_by(text(f"{win['name']} WINS!", 80, win["col"]), scale)
     blit_center(screen, img, W // 2, k(330))
     big = pygame.transform.smoothscale_by(win["sprite"], 3.0)
     glow = make_light(win["col"], big.get_width() * 0.9, 0.5)
@@ -344,6 +438,17 @@ def draw_results(age):
         if age < 0.3 + rank * 0.12:
             continue
         dnf = rank >= N_FINISHED
+        if COUNTRIES:   # rank, marble, flag, name, then DNF right after the name, which can be long
+            screen.blit(text(f"{rank + 1}.", 40, (230, 235, 250)), (k(130), y - k(24)))
+            d = m["sprite"]
+            screen.blit(d, d.get_rect(center=(k(212), y)))
+            fl = flag_image(m["flag"], k(28))
+            screen.blit(fl, fl.get_rect(center=(k(268), y)))
+            nm = text(m["name"], 40, (120, 126, 145) if dnf else m["col"])
+            screen.blit(nm, (k(304), y - k(24)))
+            if dnf:
+                screen.blit(text("DNF", 28, (120, 126, 145)), (k(304) + nm.get_width() + k(14), y - k(16)))
+            continue
         screen.blit(text(f"{rank + 1}.", 40, (230, 235, 250)), (k(200), y - k(24)))
         d = m["sprite"]
         screen.blit(d, d.get_rect(center=(k(285), y)))
@@ -352,7 +457,7 @@ def draw_results(age):
             screen.blit(text("DNF", 28, (120, 126, 145)), (k(520), y - k(16)))
     if age > 1.2:
         blit_center(screen, text("Did you pick right?", 52, (255, 255, 255)), W // 2, k(1070))
-        blit_center(screen, text("Comment your color", 34, (255, 211, 42)), W // 2, k(1135))
+        blit_center(screen, text(END_CARD, 34, (255, 211, 42)), W // 2, k(1135))
 
 
 # ---------------------------------------------------------------- main loop
@@ -364,7 +469,7 @@ os.makedirs(os.path.dirname(os.path.abspath(OUT)), exist_ok=True)
 PART = os.path.splitext(OUT)[0] + ".part.mp4"
 ff = subprocess.Popen(
     ["ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24",
-     "-s", f"{W}x{H}", "-r", str(FPS), "-i", "-", "-i", os.path.join(DATA, f"race_{SEED}.wav"),
+     "-s", f"{W}x{H}", "-r", str(FPS), "-i", "-", "-i", os.path.join(DATA, NAME + ".wav"),
      "-c:v", "libx264", "-preset", "medium", "-crf", "20", "-pix_fmt", "yuv420p",
      "-c:a", "aac", "-b:a", "160k", "-shortest", "-movflags", "+faststart", PART],
     stdin=subprocess.PIPE)
@@ -384,6 +489,8 @@ try:
         elif f < GATE_OPEN:
             draw_intro(f, t)
         elif f < RACE_OVER:
+            if COUNTRIES:
+                draw_flags(f)
             draw_hud(f, t)
             if t < GO_T + 0.6:
                 draw_intro(f, t, show_title=False)

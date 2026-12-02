@@ -46,6 +46,7 @@ A flat 2D version of the same race takes well under a minute (6 to 16 seconds in
 - **The opening:** start at the starting gate, or open with one of the busiest seconds of the race under a big "WHO WINS?" (3D version).
 - **The look:** the 3D wooden board (1080 × 1920), or a quicker flat 2D version (720 × 1280).
 - **Colors, names and on-screen text:** the colors and names are one short list in the code, and the on-screen text is plain text that's easy to edit.
+- **Countries instead of colors (3D version):** each marble can stand for a country: its flag rides above the marble, and the standings and the winner screen show the flag and the country's name. Each number picks 6 countries from a pool of 20.
 
 ## How it works
 
@@ -73,6 +74,7 @@ python -m venv .venv
 pip install -r requirements.txt
 python make3d.py 7                        # writes renders/final_7.mp4
 python make3d.py 13 --teaser              # opens with one of the busiest seconds
+python make3d.py 21 --countries           # a country race: renders/final_21_countries.mp4
 python race2d.py 7 renders/race2d_7.mp4   # the 2D version
 ```
 
@@ -81,6 +83,7 @@ python race2d.py 7 renders/race2d_7.mp4   # the 2D version
 - Rendered frames stay in `frames/` (about 1.6 GB per video) so an interrupted render can resume. Delete them once you have the MP4.
 - Races are reproducible with the pinned versions in `requirements.txt`. Other versions of pymunk may give different races.
 - The on-screen text uses Segoe UI, which comes with Windows.
+- Country races use the public-domain flag images in `flags/`; where each one comes from is listed in `flags/SOURCES.md`. A country race is the same race (same track, same winner, same sounds) as the plain race with the same number. The marbles get country names and flags instead of color names, and the on-screen text says "country" instead of "color". Its files have their own names, so the plain version is kept, and its frames are rendered again even if the plain race was already rendered.
 - `python checks/sim_matches_race.py 7` and `python checks/render2d_matches_race.py 7` check that, on the original fixed track, the simulation and the 2D renderer reproduce the first 2D prototype (`race.py`) exactly. `python checks/track_sheet.py tracks.png 1 2 3` draws several tracks side by side.
 
 ## License
