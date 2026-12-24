@@ -1,7 +1,8 @@
 """Seeded marble race physics -> race_<seed>.json + race_<seed>.wav
-(race_<seed>_classic.* with --classic, race_<seed>_countries.* with --countries).
+(race_<seed>_classic.* with --classic, race_<seed>_countries.* with --countries,
+race_<seed>_songs.* with --songs).
 
-Usage: python race_sim.py [seed] [out_dir] [--classic] [--countries]
+Usage: python race_sim.py [seed] [out_dir] [--classic] [--countries] [--songs]
 By default every seed builds its own track: a mixer under the start gate,
 sections drawn from a library (shuffled, randomized, mirrored) until the
 course is long enough, then the finish funnel. The race is simulated and the
@@ -13,6 +14,10 @@ checks/sim_matches_race.py proves that.
 (from a random stream of its own, so the race itself is the same as without --countries), and the
 JSON gives each marble a country name and a flag code (flags/<code>.png). The files get their own
 names, so the plain race with the same number is left alone.
+--songs races 5 marbles instead of 6 (orange sits out), each standing for a song: the seed also picks
+5 songs from SONG_POOL (from a random stream of its own), and the JSON gives each marble the song's
+title as its name, and its artist. The track is built the same way, but with one marble fewer the race
+is not the plain one with the same number, and the health check may keep a different layout.
 Frames after race_over_frame keep the final positions: the physics stops when the race ends.
 """
 import json
@@ -27,15 +32,17 @@ import pymunk
 
 ARGS = [a for a in sys.argv[1:] if not a.startswith("--")]
 OPTIONS = [a for a in sys.argv[1:] if a.startswith("--")]
-if any(a not in ("--classic", "--countries") for a in OPTIONS):
-    sys.exit(f"unknown option in {OPTIONS}: the options are --classic and --countries")
+if any(a not in ("--classic", "--countries", "--songs") for a in OPTIONS):
+    sys.exit(f"unknown option in {OPTIONS}: the options are --classic, --countries and --songs")
 CLASSIC = "--classic" in OPTIONS
 COUNTRIES = "--countries" in OPTIONS
-if CLASSIC and COUNTRIES:
-    sys.exit("--classic and --countries can't be used together: country races use the generated tracks")
+SONGS = "--songs" in OPTIONS
+if CLASSIC + COUNTRIES + SONGS > 1:
+    sys.exit("--classic, --countries and --songs can't be used together: country and song races use "
+             "the generated tracks, and a race is either countries or songs")
 SEED = int(ARGS[0]) if ARGS else 7
 OUT_DIR = ARGS[1] if len(ARGS) > 1 else os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
-NAME = f"race_{SEED}_classic" if CLASSIC else f"race_{SEED}_countries" if COUNTRIES else f"race_{SEED}"
+NAME = f"race_{SEED}" + ("_classic" if CLASSIC else "_countries" if COUNTRIES else "_songs" if SONGS else "")
 
 W, H, FPS = 720, 1280, 30
 SUB = 8
@@ -57,6 +64,8 @@ MARBLES = [
     ("PURPLE", (165, 94, 234)),
     ("ORANGE", (255, 159, 67)),
 ]
+if SONGS:   # song races have five marbles: orange, the colour nearest to red and yellow, sits out
+    MARBLES = MARBLES[:5]
 
 # --countries: (flag code, name on screen); the flag images are flags/<code>.png, sources in flags/SOURCES.md
 COUNTRY_POOL = [
@@ -76,6 +85,36 @@ def pick_countries(seed):
         pick = rng.sample(COUNTRY_POOL, len(MARBLES))
         if not NEVER_TOGETHER <= {code for code, _ in pick}:
             return pick
+
+
+# --songs: (title, artist) as shown on screen; the top 20 of the Billboard Global 200, week of 2026-12-12
+SONG_POOL = [
+    ("Last Christmas", "Wham!"),
+    ("All I Want For Christmas Is You", "Mariah Carey"),
+    ("Rockin' Around The Christmas Tree", "Brenda Lee"),
+    ("Jingle Bell Rock", "Bobby Helms"),
+    ("Santa Tell Me", "Ariana Grande"),
+    ("Flower In A Hurricane", "Justice, Tame Impala, SZA & King Gizzard & The Lizard Wizard"),
+    ("Underneath The Tree", "Kelly Clarkson"),
+    ("Let It Snow! Let It Snow! Let It Snow!", "Dean Martin"),
+    ("Snowman", "Sia"),
+    ("It's Beginning To Look A Lot Like Christmas", "Michael Buble"),
+    ("Feliz Navidad", "Jose Feliciano"),
+    ("It's The Most Wonderful Time Of The Year", "Andy Williams"),
+    ("Stop The Wedding!", "Ashe"),
+    ("BbY WOW", "Karol G With Judeline & rusowsky"),
+    ("Sleigh Ride", "The Ronettes"),
+    ("Babydoll", "Jamie Miller"),
+    ("Housewife", "Tate McRae"),
+    ("The Christmas Song (Merry Christmas To You)", 'Nat "King" Cole'),
+    ("Christmas (Baby Please Come Home)", "Darlene Love"),
+    ("Nicole Kidman", "ADELA"),
+]
+
+
+def pick_songs(seed):
+    """The seed's 5 songs, in marble order, from a random stream of their own like pick_countries."""
+    return random.Random(f"songs:{seed}").sample(SONG_POOL, len(MARBLES))
 
 
 # ---------------------------------------------------------------- track
@@ -656,6 +695,8 @@ data = {
     "marble_radius": R,
     "marbles": ([{"name": name, "color": list(col), "flag": code}
                  for (_, col), (code, name) in zip(MARBLES, pick_countries(SEED))] if COUNTRIES
+                else [{"name": title, "artist": artist, "color": list(col)}
+                      for (_, col), (title, artist) in zip(MARBLES, pick_songs(SEED))] if SONGS
                 else [{"name": name, "color": list(col)} for (name, col) in MARBLES]),
     "track": {
         "segments": [[a[0], a[1], b[0], b[1], w] for (a, b, w) in segments],

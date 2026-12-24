@@ -1,10 +1,12 @@
 """One command, one new race: simulate, render in 3D, overlay, mux.
 
-Usage: python make3d.py SEED [--teaser] [--countries]
+Usage: python make3d.py SEED [--teaser] [--countries | --songs]
 --teaser is passed to compose.py: the first second shows the race's busiest second.
 --countries is passed to race_sim.py and compose.py: each marble becomes a country with its flag,
 and the files get their own names (data/race_<seed>_countries.json, renders/final_<seed>_countries.mp4),
 so the plain race with the same number is left alone. The flag images are checked before rendering.
+--songs likewise makes a song race: 5 marbles, each a song shown by title and artist, in files of
+their own (data/race_<seed>_songs.json, renders/final_<seed>_songs.mp4, kept under 9.5 MB).
 Runs race_sim.py (physics -> data/race_<seed>.json + .wav), Blender with build_and_render.py
 (every frame, picking up where an interrupted run stopped), then compose.py ->
 renders/final_<seed>.mp4. Frames go to frames/<seed>/<key>, where the key hashes the race
@@ -53,13 +55,17 @@ def main():
     try:
         (seed,) = [int(a) for a in sys.argv[1:] if not a.startswith("--")]
     except ValueError:   # no number, more than one, or a word where the number goes
-        sys.exit("usage: python make3d.py SEED [--teaser] [--countries]")
-    if any(a not in ("--teaser", "--countries") for a in options):   # a typo would otherwise quietly make a different video
-        sys.exit(f"unknown option in {options}: the options are --teaser and --countries")
+        sys.exit("usage: python make3d.py SEED [--teaser] [--countries | --songs]")
+    if any(a not in ("--teaser", "--countries", "--songs") for a in options):   # a typo would otherwise quietly make a different video
+        sys.exit(f"unknown option in {options}: the options are --teaser, --countries and --songs")
     teaser = [a for a in options if a == "--teaser"]   # for compose.py
     countries = [a for a in options if a == "--countries"]   # for race_sim.py and compose.py
-    subprocess.run([sys.executable, os.path.join(ROOT, "race_sim.py"), str(seed)] + countries, check=True)
-    json_path = os.path.join(ROOT, "data", f"race_{seed}_countries.json" if countries else f"race_{seed}.json")
+    songs = [a for a in options if a == "--songs"]           # likewise
+    if countries and songs:
+        sys.exit("--countries and --songs can't be used together: a race is either countries or songs")
+    subprocess.run([sys.executable, os.path.join(ROOT, "race_sim.py"), str(seed)] + countries + songs, check=True)
+    json_path = os.path.join(ROOT, "data", f"race_{seed}" + ("_countries" if countries else "_songs" if songs else "")
+                             + ".json")
     with open(json_path, "rb") as fh:
         race_bytes = fh.read()
     if countries:   # a missing flag would otherwise only show up after the whole render
@@ -89,8 +95,8 @@ def main():
     if proc.wait():
         sys.exit(f"Blender failed (exit {proc.returncode})")
     print(f"rendered {done} new frames in {frames_dir}", flush=True)
-    subprocess.run([sys.executable, os.path.join(ROOT, "compose.py"), str(seed), frames_dir] + teaser + countries,
-                   check=True)
+    subprocess.run([sys.executable, os.path.join(ROOT, "compose.py"), str(seed), frames_dir] + teaser + countries
+                   + songs, check=True)
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 """Overlay the HUD on the rendered 3D frames and mux the race audio -> final MP4.
 
-Usage: python compose.py SEED [frames_dir] [out.mp4] [--teaser] [--countries]
+Usage: python compose.py SEED [frames_dir] [out.mp4] [--teaser] [--countries] [--songs]
 Reads data/race_<seed>.json and data/race_<seed>.wav (from race_sim.py) and PNG frames that
 build_and_render.py rendered from exactly that JSON at full size: by default the newest such
 folder under frames/<seed>/, recognised by its manifest.json. The camera used to place trails
@@ -17,6 +17,13 @@ data/race_<seed>_countries.json and .wav and written to renders/final_<seed>_cou
 The marbles keep their colours, a small flag rides above each one, the start line shows flags and
 country names, the standings, winner screen and results show flags and country names, and the
 on-screen lines say "country" instead of "color". Flags come from flags/<code>.png.
+--songs: the song race made with race_sim.py --songs (5 marbles), read from data/race_<seed>_songs.json
+and .wav and written to renders/final_<seed>_songs.mp4. Text only, no pictures: before the start the five
+songs are listed above the start line (one line each: the title in big letters, then the artist in small,
+top to bottom as their marbles stand left to right), the standings, winner screen and results show title and artist, any
+title or artist too long for its place ends in "…", and the on-screen lines say "song" instead of "color".
+A song race is kept under 9.5 MB (a 10 MB browser upload limit): if the usual encode is bigger than 9 MB,
+the picture is encoded again in two passes at the bitrate that fills 9 MB, with the sound copied as it is.
 """
 import glob
 import hashlib
@@ -36,32 +43,49 @@ import pygame.gfxdraw
 ROOT = os.path.dirname(os.path.abspath(__file__))
 ARGS = [a for a in sys.argv[1:] if not a.startswith("--")]
 OPTIONS = [a for a in sys.argv[1:] if a.startswith("--")]
-if any(a not in ("--teaser", "--countries") for a in OPTIONS):
-    sys.exit(f"unknown option in {OPTIONS}: the options are --teaser and --countries")
+if any(a not in ("--teaser", "--countries", "--songs") for a in OPTIONS):
+    sys.exit(f"unknown option in {OPTIONS}: the options are --teaser, --countries and --songs")
 TEASER = "--teaser" in OPTIONS
 COUNTRIES = "--countries" in OPTIONS
+SONGS = "--songs" in OPTIONS
+if COUNTRIES and SONGS:
+    sys.exit("--countries and --songs can't be used together: a race is either countries or songs")
 SEED = int(ARGS[0])
-NAME = f"race_{SEED}_countries" if COUNTRIES else f"race_{SEED}"
-OUT = ARGS[2] if len(ARGS) > 2 else os.path.join(
-    ROOT, "renders", f"final_{SEED}_countries.mp4" if COUNTRIES else f"final_{SEED}.mp4")
+MODE = "_countries" if COUNTRIES else "_songs" if SONGS else ""
+AGAIN = f"make3d.py {SEED}" + (" --countries" if COUNTRIES else " --songs" if SONGS else "")   # makes this race's files
+NAME = f"race_{SEED}{MODE}"
+OUT = ARGS[2] if len(ARGS) > 2 else os.path.join(ROOT, "renders", f"final_{SEED}{MODE}.mp4")
 DATA = os.path.join(ROOT, "data")
+SIZE_CAP = 9_500_000 if SONGS else None   # bytes: a song race must fit a 10 MB browser upload
+SIZE_GOAL = 9_000_000                     # what a re-encode aims at, so the cap holds with room to spare
 
 if not os.path.exists(os.path.join(DATA, NAME + ".json")):
-    sys.exit(f"no data/{NAME}.json: run make3d.py {SEED}{' --countries' if COUNTRIES else ''}")
+    sys.exit(f"no data/{NAME}.json: run {AGAIN}")
 with open(os.path.join(DATA, NAME + ".json"), "rb") as f:
     RACE_BYTES = f.read()
 RACE = json.loads(RACE_BYTES)
 RACE_SHA = hashlib.sha256(RACE_BYTES).hexdigest()
 HAS_FLAGS = ["flag" in mm for mm in RACE["marbles"]]
-if not (all(HAS_FLAGS) if COUNTRIES else not any(HAS_FLAGS)):   # a file from another mode or an older version
-    sys.exit(f"data/{NAME}.json {'lacks the flags of a country race' if COUNTRIES else 'is a country race'}: "
-             f"run make3d.py {SEED}{' --countries' if COUNTRIES else ''}")
+HAS_ARTISTS = ["artist" in mm for mm in RACE["marbles"]]
+if all(HAS_FLAGS) and not any(HAS_ARTISTS):
+    KIND = "a country race"
+elif all(HAS_ARTISTS) and not any(HAS_FLAGS):
+    KIND = "a song race"
+elif not any(HAS_FLAGS) and not any(HAS_ARTISTS):
+    KIND = "a color race"
+else:
+    KIND = "no race this version makes"
+WANT = "a country race" if COUNTRIES else "a song race" if SONGS else "a color race"
+if KIND != WANT:   # a file from another mode or an older version
+    sys.exit(f"data/{NAME}.json is {KIND}, not {WANT}: run {AGAIN}")
 if COUNTRIES:
     missing = sorted({mm["flag"] for mm in RACE["marbles"]
                       if not os.path.exists(os.path.join(ROOT, "flags", mm["flag"] + ".png"))})
     if missing:
         sys.exit("flag images missing: " + ", ".join(f"flags/{c}.png" for c in missing))
     TITLE_HUD, TITLE_BIG, END_CARD = "Pick a country.  DON'T switch.", "Pick a country", "Comment your country"
+elif SONGS:
+    TITLE_HUD, TITLE_BIG, END_CARD = "Pick a song.  DON'T switch.", "Pick a song", "Comment your song"
 else:
     TITLE_HUD, TITLE_BIG, END_CARD = "Pick a color.  DON'T switch.", "Pick a color", "Comment your color"
 
@@ -82,8 +106,7 @@ if len(ARGS) > 1:
 else:
     candidates = frames_for_this_race()
     if not candidates:
-        sys.exit(f"no full-size render of the current data/{NAME}.json under frames/{SEED}; "
-                 f"run make3d.py {SEED}{' --countries' if COUNTRIES else ''}")
+        sys.exit(f"no full-size render of the current data/{NAME}.json under frames/{SEED}; run {AGAIN}")
     FRAMES_DIR = candidates[0]
 if not os.path.exists(os.path.join(FRAMES_DIR, "manifest.json")):
     sys.exit(f"{FRAMES_DIR} has no manifest.json (rendered before manifests existed); render it again with make3d.py")
@@ -240,10 +263,44 @@ def fit(img, max_w):
     return img if img.get_width() <= max_w else pygame.transform.smoothscale_by(img, max_w / img.get_width())
 
 
+def clip(s, size, max_w, bold=True):
+    """s as it fits in max_w px at this size (2D points): whole, or cut short and ended with "…".
+    Song titles and artists are cut rather than shrunk, so they stay readable on a phone."""
+    f = font(k(size), bold)
+    if f.size(s)[0] <= max_w:
+        return s
+    for n in range(len(s) - 1, 0, -1):
+        cut = s[:n].rstrip(" ,&(-") + "…"
+        if f.size(cut)[0] <= max_w:
+            return cut
+    return "…"
+
+
+def ink(f):
+    """How far a font's letters reach above and below the baseline, in px: capitals, ascenders, brackets,
+    quotes and !, then g, j, p, q, y, brackets and commas. Lines stacked by these never touch."""
+    ms = [m for m in f.metrics("Hbdfhkl()!'\"&gjpqy,;") if m]
+    return max(m[3] for m in ms), -min(m[2] for m in ms)
+
+
+def stack(top, bottom, gap):
+    """Baselines, relative to a row's centre, for a line in font top over a line in font bottom, with gap px
+    between the lowest ink of the first and the highest ink of the second, the pair centred on the row."""
+    tu, td = ink(top)
+    bu, bd = ink(bottom)
+    first = tu - (tu + td + gap + bu + bd) // 2
+    return first, first + td + gap + bu
+
+
+def blit_on_baseline(surf, img, f, x, baseline):
+    """A line of text rendered with font f, its baseline at y = baseline (pygame puts it get_ascent() below the top)."""
+    surf.blit(img, (x, baseline - f.get_ascent()))
+
+
 MARBLES = []
 for mm in RACE["marbles"]:
     col = tuple(mm["color"])
-    m = {"name": mm["name"], "col": col, "flag": mm.get("flag")}
+    m = {"name": mm["name"], "col": col, "flag": mm.get("flag"), "artist": mm.get("artist")}
     m["sprite"] = make_marble_sprite(col, k(R))
     m["dot"] = make_marble_sprite(col, k(8))
     m["glow"] = make_light(col, MARBLE_PX * 3.0, 0.45, hole=MARBLE_PX * 1.05)
@@ -270,7 +327,58 @@ if COUNTRIES:   # rank, dot, flag, name, checker: as wide as the longest name ne
     longest_row = k(304) + max(font(k(40)).size(m["name"])[0] for m in MARBLES) + k(14) + font(k(28)).size("DNF")[0]
     if k(695) - (PANEL_RIGHT + k(12)) < k(200) or longest_row > W - k(10):
         sys.exit("a country name is too long for this layout; shorten it in COUNTRY_POOL in race_sim.py")
-pygame.draw.rect(PANEL, (0, 0, 0, 150), PANEL.get_rect(), border_radius=k(16))
+if SONGS:   # every title and artist is cut to its place once, here
+    ROW_H = 48                     # standings: rank, dot, then the title over the artist
+    hud_w = k(236)
+    for m in MARBLES:
+        m["hud_title"] = clip(m["name"], 20, hud_w)
+        m["hud_artist"] = clip(m["artist"], 16, hud_w, bold=False)
+    text_w = max(max(text(m["hud_title"], 20, (255, 255, 255)).get_width(),
+                     text(m["hud_artist"], 16, (255, 255, 255), bold=False).get_width()) for m in MARBLES)
+    PANEL = pygame.Surface((k(80) + text_w + k(36), k(len(MARBLES) * ROW_H + 20)), pygame.SRCALPHA)
+    PANEL_RIGHT = k(16) + PANEL.get_width()
+    WIN_LEFT, WIN_RIGHT = PANEL_RIGHT + k(12), k(695)   # WINNER and the title, right of the standings
+    WIN_PAD = k(10)                # the title stays this far inside the dark box behind the WINNER corner
+    WIN_BOX = pygame.Surface((WIN_RIGHT - WIN_LEFT, k(96)), pygame.SRCALPHA)
+    pygame.draw.rect(WIN_BOX, (0, 0, 0, 210), WIN_BOX.get_rect(), border_radius=k(16))
+    # results: rank, marble, then the text column, which ends clear of the like / comment / share buttons
+    # that YouTube Shorts lays over the right edge of the lower half
+    RES_RANK_X, RES_MARBLE_X, RES_X, RES_RIGHT = k(40), k(104), k(140), W - k(116)
+    dnf_w = font(k(24)).size("DNF")[0]
+    # the title over the artist in the standings and in the results, a little air between the two lines
+    HUD_T, HUD_A = stack(font(k(20)), font(k(16), False), k(4))
+    RES_T, RES_A = stack(font(k(30)), font(k(18), False), k(5))
+    # the list before the start: one line per song (dot, title, then the artist in small), centred, just above
+    # the marbles at the gate. Two lines per song do not fit there; the artist keeps some room before the title
+    # is cut, then takes what is left.
+    LEG_TITLE, LEG_ARTIST = 22, 15
+    leg_ft, leg_fa = font(k(LEG_TITLE)), font(k(LEG_ARTIST), False)
+    LEG_SPACE = leg_fa.size("   ")[0]
+    leg_max = W - k(32) - k(50) - k(18)            # the widest the text may be inside the box
+    for m in MARBLES:
+        m["win_title"] = clip(m["name"], 34, WIN_RIGHT - WIN_LEFT - 2 * WIN_PAD)
+        m["res_title"] = clip(m["name"], 64, W - k(40))
+        m["res_artist"] = clip(m["artist"], 30, W - k(40), bold=False)
+        m["row_title"] = clip(m["name"], 30, RES_RIGHT - RES_X)
+        m["row_title_dnf"] = clip(m["name"], 30, RES_RIGHT - RES_X - k(12) - dnf_w)
+        m["row_artist"] = clip(m["artist"], 18, RES_RIGHT - RES_X, bold=False)
+        keep = min(leg_fa.size(m["artist"])[0], k(130))
+        m["leg_title"] = clip(m["name"], LEG_TITLE, leg_max - LEG_SPACE - keep)
+        m["leg_artist"] = clip(m["artist"], LEG_ARTIST, leg_max - leg_ft.size(m["leg_title"])[0] - LEG_SPACE, bold=False)
+        m["dot_big"] = make_marble_sprite(m["col"], k(11))
+    leg_up, leg_down = ink(leg_ft)
+    LEG_ROW, LEG_PAD = leg_up + leg_down + k(10), k(8)    # px
+    leg_w = max(leg_ft.size(m["leg_title"])[0] + LEG_SPACE + leg_fa.size(m["leg_artist"])[0] for m in MARBLES)
+    LEGEND = pygame.Surface((k(50) + leg_w + k(18), len(MARBLES) * LEG_ROW + 2 * LEG_PAD), pygame.SRCALPHA)
+    pygame.draw.rect(LEGEND, (0, 0, 0, 210), LEGEND.get_rect(), border_radius=k(16))
+    LEG_ORDER = sorted(range(len(MARBLES)), key=lambda i: FRAMES[0]["marbles"][i][0])   # left to right at the gate
+    gate_top = min(project(x, y, FRAMES[0]["cam"])[1] for x, y, _ in FRAMES[0]["marbles"]) - MARBLE_PX
+    LEG_X = (W - LEGEND.get_width()) // 2
+    LEG_Y = int(gate_top) - k(10) - LEGEND.get_height()   # as low as it goes, away from the app's buttons at the top
+    if LEG_Y < k(8) or WIN_RIGHT - WIN_LEFT < k(200):
+        sys.exit("the song layout does not fit: the list at the start would cover the marbles at the gate, "
+                 "or the standings leave no room for the winner")
+pygame.draw.rect(PANEL, (0, 0, 0, 210 if SONGS else 150), PANEL.get_rect(), border_radius=k(16))   # songs: small text, darker
 
 DIM = pygame.Surface((W, H), pygame.SRCALPHA)
 DIM.fill((5, 7, 14, 238))
@@ -319,12 +427,20 @@ def draw_hud(f, t):
     screen.blit(PANEL, (k(16), k(86)))
     for rank, i in enumerate(order):
         m = MARBLES[i]
-        y = k(86 + 22 + rank * 38)
+        y = k(86 + 10 + ROW_H // 2 + rank * ROW_H) if SONGS else k(86 + 22 + rank * 38)
         is_fin = rank < n_fin
         num = text(str(rank + 1), 24, (255, 255, 255) if is_fin else (170, 178, 200))
         screen.blit(num, (k(34), y - num.get_height() // 2))
         d = m["dot"]
         screen.blit(d, d.get_rect(center=(k(76), y)))
+        if SONGS:   # the title over the artist, both cut to the panel
+            tl = text(m["hud_title"], 20, m["col"] if is_fin else (225, 230, 245))
+            blit_on_baseline(screen, tl, font(k(20)), k(96), y + HUD_T)
+            ar = text(m["hud_artist"], 16, (160, 168, 192), bold=False)
+            blit_on_baseline(screen, ar, font(k(16), False), k(96), y + HUD_A)
+            if is_fin:
+                checker_small(screen, PANEL_RIGHT - k(18), y)
+            continue
         nm = text(m["name"], 22, m["col"] if is_fin else (225, 230, 245))
         if COUNTRIES:
             fl = flag_image(m["flag"], k(16))
@@ -345,6 +461,14 @@ def draw_hud(f, t):
         m = MARBLES[order[0]]
         age = t - RACE["winner_t"]
         scale = 1.0 + 0.35 * math.exp(-age * 7) * math.cos(age * 18)
+        if SONGS:   # WINNER over the title, on a dark box between the standings and the progress line
+            cx = (WIN_LEFT + WIN_RIGHT) // 2
+            screen.blit(WIN_BOX, (WIN_LEFT, k(94)))
+            blit_center(screen, text("WINNER", 22, (255, 211, 42)), cx, k(118))
+            img = fit(pygame.transform.smoothscale_by(text(m["win_title"], 34, m["col"]), scale),
+                      WIN_RIGHT - WIN_LEFT - 2 * WIN_PAD)
+            blit_center(screen, img, cx, k(156))
+            return
         if COUNTRIES:   # bounce first, then keep even the biggest bounce between the panel and the progress line
             left, right = PANEL_RIGHT + k(12), k(695)
             img = fit(pygame.transform.smoothscale_by(text(f"{m['name']} WINS!", 50, m["col"]), scale), right - left)
@@ -370,6 +494,17 @@ def draw_intro(f, t, show_title=True):
                 fy = v - MARBLE_PX - k(18)
                 screen.blit(fl, fl.get_rect(center=(u, fy)))
                 blit_center(screen, text(m["name"], 18, m["col"]), u, fy - k(26) - (k(24) if slot % 2 else 0), shadow=True)
+        elif SONGS:   # the songs listed above the start line, top to bottom as their marbles stand left to right
+            screen.blit(LEGEND, (LEG_X, LEG_Y))
+            for row, i in enumerate(LEG_ORDER):
+                m = MARBLES[i]
+                base = LEG_Y + LEG_PAD + row * LEG_ROW + (LEG_ROW + leg_up - leg_down) // 2   # ink centred in the row
+                d = m["dot_big"]
+                screen.blit(d, d.get_rect(center=(LEG_X + k(25), base - leg_ft.metrics("H")[0][3] // 2)))
+                tl = text(m["leg_title"], LEG_TITLE, m["col"])
+                blit_on_baseline(screen, tl, leg_ft, LEG_X + k(50), base)
+                ar = text(m["leg_artist"], LEG_ARTIST, (200, 205, 222), bold=False)
+                blit_on_baseline(screen, ar, leg_fa, LEG_X + k(50) + tl.get_width() + LEG_SPACE, base)
         else:
             for i, m in enumerate(MARBLES):
                 u, v = project(FRAMES[f]["marbles"][i][0], FRAMES[f]["marbles"][i][1], FRAMES[f]["cam"])
@@ -421,23 +556,42 @@ def draw_results(age):
     screen.blit(DIM, (0, 0))
     win = MARBLES[final_order[0]]
     scale = 1.0 + 0.25 * math.exp(-age * 6) * math.cos(age * 16)
-    if COUNTRIES:
-        fl = flag_image(win["flag"], k(84))
-        screen.blit(fl, fl.get_rect(center=(W // 2, k(215))))
-        img = fit(pygame.transform.smoothscale_by(text(f"{win['name']} WINS!", 80, win["col"]), scale), W - k(60))
+    if SONGS:   # WINNER, then the title in big letters over the artist in small
+        blit_center(screen, text("WINNER", 40, (255, 211, 42)), W // 2, k(178))
+        img = fit(pygame.transform.smoothscale_by(text(win["res_title"], 64, win["col"]), scale), W - k(40))
+        blit_center(screen, img, W // 2, k(252))
+        blit_center(screen, text(win["res_artist"], 30, (205, 210, 225), bold=False), W // 2, k(322))
     else:
-        img = pygame.transform.smoothscale_by(text(f"{win['name']} WINS!", 80, win["col"]), scale)
-    blit_center(screen, img, W // 2, k(330))
+        if COUNTRIES:
+            fl = flag_image(win["flag"], k(84))
+            screen.blit(fl, fl.get_rect(center=(W // 2, k(215))))
+            img = fit(pygame.transform.smoothscale_by(text(f"{win['name']} WINS!", 80, win["col"]), scale), W - k(60))
+        else:
+            img = pygame.transform.smoothscale_by(text(f"{win['name']} WINS!", 80, win["col"]), scale)
+        blit_center(screen, img, W // 2, k(330))
     big = pygame.transform.smoothscale_by(win["sprite"], 3.0)
     glow = make_light(win["col"], big.get_width() * 0.9, 0.5)
     screen.blit(glow, glow.get_rect(center=(W // 2, k(500))), special_flags=pygame.BLEND_ADD)
     screen.blit(big, big.get_rect(center=(W // 2, k(500))))
     for rank, i in enumerate(final_order):
         m = MARBLES[i]
-        y = k(640 + rank * 60)
+        y = k(640 + rank * 66) if SONGS else k(640 + rank * 60)
         if age < 0.3 + rank * 0.12:
             continue
         dnf = rank >= N_FINISHED
+        if SONGS:   # rank, marble, then the title over the artist; DNF right after the title
+            nr = text(f"{rank + 1}.", 36, (230, 235, 250))
+            screen.blit(nr, (RES_RANK_X, y - nr.get_height() // 2))
+            d = m["sprite"]
+            screen.blit(d, d.get_rect(center=(RES_MARBLE_X, y)))
+            tl = text(m["row_title_dnf"] if dnf else m["row_title"], 30, (120, 126, 145) if dnf else m["col"])
+            blit_on_baseline(screen, tl, font(k(30)), RES_X, y + RES_T)
+            ar = text(m["row_artist"], 18, (150, 156, 175), bold=False)
+            blit_on_baseline(screen, ar, font(k(18), False), RES_X, y + RES_A)
+            if dnf:   # on the title's baseline
+                dn = text("DNF", 24, (120, 126, 145))
+                blit_on_baseline(screen, dn, font(k(24)), RES_X + tl.get_width() + k(12), y + RES_T)
+            continue
         if COUNTRIES:   # rank, marble, flag, name, then DNF right after the name, which can be long
             screen.blit(text(f"{rank + 1}.", 40, (230, 235, 250)), (k(130), y - k(24)))
             d = m["sprite"]
@@ -458,6 +612,35 @@ def draw_results(age):
     if age > 1.2:
         blit_center(screen, text("Did you pick right?", 52, (255, 255, 255)), W // 2, k(1070))
         blit_center(screen, text(END_CARD, 34, (255, 211, 42)), W // 2, k(1135))
+
+
+def shrink_to_goal(part):
+    """Song races: encode the picture of the finished file again in two passes, at the bitrate that fills
+    SIZE_GOAL together with the copied sound; 10% lower again if the result is still over SIZE_CAP."""
+    seconds = len(FRAMES) / FPS
+    big = os.path.splitext(OUT)[0] + ".big.mp4"
+    log = os.path.splitext(OUT)[0] + ".2pass"
+    os.replace(part, big)
+    try:
+        bps = SIZE_GOAL * 8 * 0.97 / seconds - 160_000   # 3% for the container, then what the sound takes
+        for _ in range(3):
+            common = ["ffmpeg", "-y", "-loglevel", "error", "-i", big, "-c:v", "libx264", "-preset", "slow",
+                      "-b:v", str(int(bps)), "-pix_fmt", "yuv420p", "-passlogfile", log]
+            subprocess.run(common + ["-pass", "1", "-an", "-f", "null", "-"], check=True)
+            subprocess.run(common + ["-pass", "2", "-c:a", "copy", "-movflags", "+faststart", part], check=True)
+            if os.path.getsize(part) <= SIZE_CAP:
+                return
+            bps *= 0.9
+        os.remove(part)
+        sys.exit(f"could not bring {OUT} under {SIZE_CAP:,} bytes")
+    except subprocess.CalledProcessError as exc:
+        if os.path.exists(part):
+            os.remove(part)
+        sys.exit(f"ffmpeg failed (exit {exc.returncode}) bringing {OUT} under {SIZE_CAP:,} bytes")
+    finally:
+        for p in [big] + glob.glob(glob.escape(log) + "*"):
+            if os.path.exists(p):
+                os.remove(p)
 
 
 # ---------------------------------------------------------------- main loop
@@ -511,6 +694,9 @@ if ff.wait():
     if os.path.exists(PART):
         os.remove(PART)
     sys.exit(f"ffmpeg failed (exit {ff.returncode}) writing {OUT}")
+if SIZE_CAP and os.path.getsize(PART) > SIZE_GOAL:
+    shrink_to_goal(PART)
 os.replace(PART, OUT)
 opening = f"busiest second, frames {TEASER_START + 1}-{TEASER_START + FPS}" if TEASER else "start line"
-print(f"wrote {OUT} ({len(FRAMES)} frames, winner={MARBLES[RACE['final_order'][0]]['name']}, opening: {opening})")
+size = f", {os.path.getsize(OUT):,} bytes" if SIZE_CAP else ""
+print(f"wrote {OUT} ({len(FRAMES)} frames, winner={MARBLES[RACE['final_order'][0]]['name']}, opening: {opening}{size})")
